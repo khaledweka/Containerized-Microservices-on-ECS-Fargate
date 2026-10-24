@@ -1,0 +1,36 @@
+{
+  "name": "@app/infra",
+  "version": "1.0.0",
+  "private": true,
+  "bin": {
+    "infra": "bin/app.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "synth": "cdk synth",
+    "test": "jest --passWithNoTests"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "^2.178.1",
+    "cdk-nag": "^2.34.0",
+    "constructs": "^10.4.2"
+  },
+  "devDependencies": {
+    "@types/jest": "^29.5.14",
+    "@types/node": "^22.10.5",
+    "aws-cdk": "^2.178.1",
+    "jest": "^29.7.0",
+    "ts-jest": "^29.2.5",
+    "ts-node": "^10.9.2"
+  },
+  "jest": {
+    "preset": "ts-jest",
+    "testEnvironment": "node",
+    "testMatch": [
+      "<rootDir>/test/**/*.test.ts"
+    ],
+    "setupFiles": [
+      "<rootDir>/../services/common/test/setup.ts"
+    ]
+  }
+}
