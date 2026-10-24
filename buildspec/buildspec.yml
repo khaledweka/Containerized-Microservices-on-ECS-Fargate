@@ -1,0 +1,40 @@
+version: 0.2
+
+# Shared build contract for every service. SERVICE_NAME, ECR_REPO_URI, TASK_FAMILY and
+# CONTAINER_NAME are injected per pipeline by infra/lib/constructs/service-pipeline.ts.
+env:
+  shell: bash
+
+phases:
+  install:
+    runtime-versions:
+      nodejs: 22
+  pre_build:
+    commands:
+      - echo "Quality gates for ${SERVICE_NAME}"
+      - npm ci
+      - npm run lint
+      - npm test -w services/common
+      - npm test -w services/${SERVICE_NAME}
+      - aws ecr get-login-password --region "$AWS_DEFAULT_REGION" | docker login --username AWS --password-stdin "${ECR_REPO_URI%%/*}"
+      - IMAGE_TAG="${CODEBUILD_RESOLVED_SOURCE_VERSION:0:12}"
+      - IMAGE_URI="${ECR_REPO_URI}:${IMAGE_TAG}"
+  build:
+    commands:
+      - docker build -f services/Dockerfile --build-arg SERVICE="${SERVICE_NAME}" -t "$IMAGE_URI" .
+      # Fail the build on fixable HIGH/CRITICAL CVEs before anything is pushed for deployment.
+      - docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.58.1 image --exit-code 1 --severity CRITICAL,HIGH --ignore-unfixed "$IMAGE_URI"
+      - docker push "$IMAGE_URI"
+  post_build:
+    commands:
+      # Format expected by CodePipeline's ECS deploy action.
+      - printf '{"ImageURI":"%s"}' "$IMAGE_URI" > imageDetail.json
+      - aws ecs describe-task-definition --task-definition "$TASK_FAMILY" --query taskDefinition --output json > taskdef-raw.json
+      - node scripts/make-taskdef.mjs taskdef-raw.json taskdef.json "$CONTAINER_NAME"
+      - cp deploy/appspec.yaml appspec.yaml
+
+artifacts:
+  files:
+    - imageDetail.json
+    - taskdef.json
+    - appspec.yaml
