@@ -1,0 +1,124 @@
+# Local stack that mirrors production topology: three services, Postgres, Redis.
+# ALB path routing and Cloud Map DNS are simulated with Compose networking.
+# Credentials here are for local development only.
+name: microservices
+
+x-db-env: &db-env
+  DB_HOST: postgres
+  DB_PORT: '5432'
+  DB_NAME: app
+  DB_USER: app
+  DB_PASSWORD: app_dev_only
+
+x-redis-env: &redis-env
+  REDIS_HOST: redis
+  REDIS_PORT: '6379'
+  REDIS_TLS: 'false'
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: app
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app_dev_only
+    ports:
+      - '5432:5432'
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U app -d app']
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - '6379:6379'
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      retries: 10
+
+  # One-shot migrations, run with: docker compose --profile migrate up migrate-auth migrate-orders
+  migrate-auth:
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+      args:
+        SERVICE: auth
+    command: ['node', 'dist/migrate.js']
+    environment:
+      <<: *db-env
+      SERVICE_NAME: auth
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles: ['migrate']
+
+  migrate-orders:
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+      args:
+        SERVICE: orders
+    command: ['node', 'dist/migrate.js']
+    environment:
+      <<: *db-env
+      SERVICE_NAME: orders
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles: ['migrate']
+
+  auth:
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+      args:
+        SERVICE: auth
+    environment:
+      <<: [*db-env, *redis-env]
+      NODE_ENV: development
+      SERVICE_NAME: auth
+      SESSION_SECRET: local_dev_session_secret_at_least_32_chars
+    ports:
+      - '3001:3000'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  orders:
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+      args:
+        SERVICE: orders
+    environment:
+      <<: *db-env
+      NODE_ENV: development
+      SERVICE_NAME: orders
+      AUTH_BASE_URL: http://auth:3000
+      NOTIFICATIONS_BASE_URL: http://notifications:3000
+    ports:
+      - '3002:3000'
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  notifications:
+    build:
+      context: .
+      dockerfile: services/Dockerfile
+      args:
+        SERVICE: notifications
+    environment:
+      <<: *redis-env
+      NODE_ENV: development
+      SERVICE_NAME: notifications
+      AUTH_BASE_URL: http://auth:3000
+    ports:
+      - '3003:3000'
+    depends_on:
+      redis:
+        condition: service_healthy
