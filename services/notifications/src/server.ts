@@ -1,5 +1,5 @@
 import './instrumentation';
-import { createRedisClient, logger } from '@app/common';
+import { createRedisClient, logger, stopTracing } from '@app/common';
 import { createApp } from './app';
 import { loadNotificationsConfig } from './config';
 
@@ -15,7 +15,7 @@ async function main(): Promise<void> {
   const shutdown = (signal: string): void => {
     logger.info({ signal }, 'shutting down');
     server.close(() => {
-      void redis.quit().finally(() => process.exit(0));
+      void Promise.allSettled([redis.quit(), stopTracing()]).then(() => process.exit(0));
     });
   };
   process.on('SIGTERM', () => shutdown('SIGTERM'));

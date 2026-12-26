@@ -28,6 +28,10 @@ ARG SERVICE
 ENV NODE_ENV=production SERVICE_NAME=${SERVICE} PORT=3000
 WORKDIR /app
 COPY --from=build --chown=node:node /app ./
+# The service only needs the node binary. npm and yarn would add their own CVEs to the image.
+RUN apk upgrade --no-cache \
+ && rm -rf /usr/local/lib/node_modules /opt/yarn-* \
+ && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=3s --start-period=15s \

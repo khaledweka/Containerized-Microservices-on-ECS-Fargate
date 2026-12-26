@@ -41,7 +41,7 @@ export function createApp({ config, pool, redis }: AppDependencies): Express {
       secret: config.SESSION_SECRET,
       redis,
       ttlSeconds: config.SESSION_TTL_SECONDS,
-      secureCookies: config.NODE_ENV === 'production',
+      secureCookies: config.COOKIE_SECURE,
     }),
   );
 

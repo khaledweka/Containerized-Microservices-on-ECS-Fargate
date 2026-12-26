@@ -21,6 +21,11 @@ const authEnvSchema = baseEnvSchema
     SERVICE_NAME: z.literal('auth').default('auth'),
     SESSION_SECRET: z.string().min(32),
     SESSION_TTL_SECONDS: z.coerce.number().int().positive().default(3600),
+    /** Browsers drop Secure cookies over plain HTTP, so this must match the ALB listener protocol. */
+    COOKIE_SECURE: z
+      .enum(['true', 'false'])
+      .default('true')
+      .transform((value) => value === 'true'),
     BCRYPT_ROUNDS: z.coerce.number().int().min(10).default(12),
   });
 

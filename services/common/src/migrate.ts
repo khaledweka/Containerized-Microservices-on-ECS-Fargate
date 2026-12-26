@@ -18,7 +18,12 @@ export async function runMigrations(
   const client = await pool.connect();
   try {
     await client.query('SELECT pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
-    await client.query(`CREATE SCHEMA IF NOT EXISTS ${schema}`);
+    // In AWS the bootstrap task creates the schema, and service roles may not create one.
+    // `CREATE SCHEMA IF NOT EXISTS` checks that privilege even when the schema exists, so look first.
+    const existing = await client.query('SELECT 1 FROM pg_namespace WHERE nspname = $1', [schema]);
+    if (existing.rows.length === 0) {
+      await client.query(`CREATE SCHEMA ${schema}`);
+    }
     await client.query(
       `CREATE TABLE IF NOT EXISTS ${schema}.schema_migrations (
          name TEXT PRIMARY KEY,
