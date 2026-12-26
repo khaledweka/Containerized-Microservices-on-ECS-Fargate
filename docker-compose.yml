@@ -15,7 +15,17 @@ x-redis-env: &redis-env
   REDIS_PORT: '6379'
   REDIS_TLS: 'false'
 
+x-tracing-env: &tracing-env
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
+
 services:
+  # Local stand-in for X-Ray. Optional: docker compose --profile tracing up -d jaeger
+  jaeger:
+    image: jaegertracing/all-in-one:1.76.0
+    ports:
+      - '16686:16686'
+    profiles: ['tracing']
+
   postgres:
     image: postgres:16-alpine
     environment:
@@ -25,7 +35,7 @@ services:
     ports:
       - '5432:5432'
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U app -d app']
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U app -d app']
       interval: 5s
       retries: 10
 
@@ -76,9 +86,10 @@ services:
       args:
         SERVICE: auth
     environment:
-      <<: [*db-env, *redis-env]
+      <<: [*db-env, *redis-env, *tracing-env]
       NODE_ENV: development
       SERVICE_NAME: auth
+      COOKIE_SECURE: 'false'
       SESSION_SECRET: local_dev_session_secret_at_least_32_chars
     ports:
       - '3001:3000'
@@ -95,7 +106,7 @@ services:
       args:
         SERVICE: orders
     environment:
-      <<: *db-env
+      <<: [*db-env, *tracing-env]
       NODE_ENV: development
       SERVICE_NAME: orders
       AUTH_BASE_URL: http://auth:3000
@@ -113,7 +124,7 @@ services:
       args:
         SERVICE: notifications
     environment:
-      <<: *redis-env
+      <<: [*redis-env, *tracing-env]
       NODE_ENV: development
       SERVICE_NAME: notifications
       AUTH_BASE_URL: http://auth:3000

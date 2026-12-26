@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push cancels the older run of the same branch. Every master run has its own group, so it
+# always finishes.
+concurrency:
+  group: ci-${{ github.ref == 'refs/heads/master' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Lint, build, test, synth
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run format
+      # Services import the compiled @app/common, so build before testing.
+      - run: npm run build
+      - run: npm test
+      # No AWS credentials: the default stacks need no lookups. The pipeline stack is opt-in.
+      - name: cdk synth
+        env:
+          AWS_REGION: us-east-1
+          AWS_EC2_METADATA_DISABLED: 'true'
+        run: npm run synth -w infra -- --quiet --no-notices
+
+  images:
+    name: Image (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [auth, orders, notifications]
+    env:
+      IMAGE: ${{ matrix.service }}:${{ github.sha }}
+      # Pinned by digest. Pulled from GHCR to stay clear of Docker Hub pull limits.
+      TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: docker build -f services/Dockerfile --build-arg SERVICE="${{ matrix.service }}" -t "$IMAGE" .
+      # Same thresholds as buildspec/buildspec.yml: fail on fixable HIGH/CRITICAL CVEs.
+      - name: Trivy scan
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" \
+            image --exit-code 1 --severity CRITICAL,HIGH --ignore-unfixed "$IMAGE"
+
+  e2e:
+    name: End-to-end demo
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/demo-local.sh
+      - name: Container logs
+        if: failure()
+        run: docker compose --profile migrate logs --no-color --timestamps
+      - name: Tear down
+        if: always()
+        run: docker compose --profile migrate down --volumes

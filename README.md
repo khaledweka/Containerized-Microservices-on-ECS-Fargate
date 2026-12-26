@@ -1,5 +1,7 @@
 # Containerized Microservices on ECS Fargate
 
+[![CI](https://github.com/khaledweka/Containerized-Microservices-on-ECS-Fargate/actions/workflows/ci.yml/badge.svg)](https://github.com/khaledweka/Containerized-Microservices-on-ECS-Fargate/actions/workflows/ci.yml)
+
 A monolith-style Node.js application split into three services (**Auth**, **Orders**, **Notifications**) running on Amazon ECS Fargate. Services find each other through AWS Cloud Map, traffic enters through an Application Load Balancer with path-based routing, secrets are injected from Secrets Manager at task start, and every release is a CodeDeploy blue/green deployment with automatic rollback.
 
 ![Architecture](docs/architecture/architecture.png)
@@ -24,7 +26,7 @@ A monolith-style Node.js application split into three services (**Auth**, **Orde
 
 ```mermaid
 flowchart LR
-  client([Client]) -->|HTTPS| alb[ALB<br/>prod :80 · test :8080]
+  client([Client]) -->|HTTPS with certificateArn, else HTTP| alb[ALB<br/>prod :443 or :80 · test :8080]
   alb -->|/api/auth/*| auth
   alb -->|/api/orders/*| orders
   alb -->|/api/notifications/*| notif
@@ -70,14 +72,14 @@ flowchart LR
 
 ### Request flow
 
-1. Client calls `https://<alb>/api/orders/...`. The ALB forwards to the Orders target group.
+1. Client calls `/api/orders` on the ALB. The ALB forwards to the Orders target group.
 2. Orders forwards the browser's session cookie to `auth.svc.local/internal/validate`. Auth resolves the session in Redis and returns the user.
 3. Orders writes the order to Aurora (`orders` schema) and calls `notifications.svc.local/internal/notify`. This call is best-effort: a notification outage does not fail the order.
 4. Notifications appends the event to the user's Redis feed. The feed is exposed at `/api/notifications` (ALB route).
 
 ### Deploy flow
 
-1. A push to `main` that touches `services/<name>/**`, `services/common/**` or the build contract triggers only that service's pipeline.
+1. A push to `master` that touches `services/<name>/**`, `services/common/**` or the build contract triggers only that service's pipeline.
 2. CodeBuild runs lint and tests, builds the image from `services/Dockerfile`, scans it with Trivy (fails on fixable HIGH/CRITICAL), pushes it tagged with the commit SHA, and emits `taskdef.json` and `appspec.yaml`.
 3. CodeDeploy starts a green task set and exposes it on the test listener (`:8080`) for validation. It then shifts 10% of production traffic to green, waits 5 minutes, and shifts the remaining 100%. If health checks fail, the deployment fails and traffic stays on or returns to blue.
 
@@ -93,12 +95,13 @@ services/
 infra/              AWS CDK (TypeScript)
   bin/app.ts        wires the stacks together
   lib/config.ts     names, ports and tunables used across stacks
-  lib/stacks/       network, data, platform, services, pipeline
+  lib/stacks/       network, data, platform, db-bootstrap, services, pipeline
   lib/constructs/   MicroService (one ECS service, blue/green), ServicePipeline (one pipeline)
   test/             CDK assertions for security properties
 buildspec/          CodeBuild build contract shared by all services
 deploy/appspec.yaml CodeDeploy AppSpec template
-scripts/            bootstrap scripts, taskdef generator
+scripts/            local demo, bootstrap and migration scripts, taskdef generator
+.github/workflows/  CI: quality gates, image build and scan, end-to-end demo
 docs/architecture/  draw.io source and exported diagram
 docker-compose.yml  local stack: three services, Postgres, Redis
 ```
@@ -117,6 +120,22 @@ Configuration is validated at boot with `zod`. A missing or malformed variable s
 
 ## Run locally
 
+Prerequisites: Docker and bash (Git Bash on Windows). One command builds the images, starts the stack and checks the whole flow, from registration to the notification and a session that survives an auth restart:
+
+```bash
+bash scripts/demo-local.sh
+```
+
+To see the distributed trace, start Jaeger first. It stands in for X-Ray locally; open <http://localhost:16686> and pick the `orders` service:
+
+```bash
+docker compose --profile tracing up -d jaeger
+```
+
+Stop everything with `docker compose --profile migrate --profile tracing down`.
+
+### Step by step
+
 Prerequisites: Docker, Node.js 22.
 
 ```bash
@@ -134,7 +153,7 @@ curl -b jar localhost:3003/api/notifications
 
 Note that local routing goes straight to each service's port, as there is no ALB locally. In AWS the same paths are served through the ALB.
 
-Quality gates (same as CI):
+Quality gates (GitHub Actions runs these on every push, plus image builds, Trivy scans, `cdk synth` and the end-to-end demo; see `.github/workflows/ci.yml`):
 
 ```bash
 npm run lint
@@ -145,44 +164,71 @@ npm test
 
 ## Deploy to AWS
 
-Prerequisites: an AWS account, AWS CLI v2 with credentials, Node.js 22, Docker, `psql`, `jq`, and a GitHub repository for this code.
+Prerequisites: an AWS account, AWS CLI v2 with credentials, Node.js 22, Docker, and a GitHub repository for this code. Run every command from `infra/`, in one shell:
 
-1. **Connect GitHub.** In the console, create a CodeConnections connection to GitHub and authorize it (it starts as `PENDING`). Keep its ARN.
-2. **Bootstrap infrastructure.** The first deploy creates networking, data, platform and services, and the services need an image before they can start.
+```bash
+npm ci && cd infra
+export AWS_REGION=us-east-1
+```
+
+Optional settings, passed to **every** `cdk` command as `-c key=value`:
+
+| Context key        | Effect                                                                                                                                              |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `certificateArn`   | ACM certificate in the same region. The ALB serves HTTPS on 443, redirects 80, and session cookies are `Secure`. Needs a domain pointed at the ALB. |
+| `testListenerCidr` | CIDR allowed to reach the green test listener on `:8080`, for example `203.0.113.7/32`. Without it the listener is closed to the internet.          |
+
+Without `certificateArn` the ALB serves plain HTTP and cookies are not `Secure`. Use that for a short demo only.
+
+1. **Bootstrap infrastructure.** Networking, data, platform and the one-off database task:
 
    ```bash
-   cd infra
    npx cdk bootstrap
-   npx cdk deploy microservices-network microservices-data microservices-platform
+   npx cdk deploy microservices-network microservices-data microservices-platform microservices-db-bootstrap
    ```
 
-3. **Create database roles** (once; uses the Aurora admin secret):
+2. **Create database roles and schemas.** Aurora is not reachable from outside the VPC, so this starts an ECS task and waits for it:
 
    ```bash
-   export AWS_REGION=us-east-1 DB_HOST=<aurora-writer-endpoint>
-   ../scripts/bootstrap-db.sh
+   bash ../scripts/bootstrap-db.sh
    ```
 
-4. **Push bootstrap images** so the ECS services can start:
+3. **Push bootstrap images** so the ECS services can start:
 
    ```bash
-   export AWS_REGION=us-east-1
-   ../scripts/bootstrap-images.sh
+   bash ../scripts/bootstrap-images.sh
    ```
 
-5. **Deploy services and pipelines:**
+4. **Deploy the services**, then run the migrations as ECS tasks:
 
    ```bash
-   npx cdk deploy microservices-services microservices-pipeline \
+   npx cdk deploy microservices-services
+   bash ../scripts/migrate.sh
+   ```
+
+5. **Smoke test** through the ALB DNS name (output `AlbDnsName` of `microservices-platform`). With `certificateArn`, use `https://` and your domain:
+
+   ```bash
+   ALB=http://<alb-dns>
+   curl -i $ALB/api/auth/me            # 401
+   curl -i $ALB/internal/validate      # 404, internal routes are not public
+   curl -c jar -H 'content-type: application/json' \
+     -d '{"email":"ada@example.com","password":"correct horse"}' $ALB/api/auth/register
+   curl -b jar -H 'content-type: application/json' \
+     -d '{"item":"keyboard","quantity":2}' $ALB/api/orders
+   curl -b jar $ALB/api/notifications
+   ```
+
+6. **Connect GitHub and deploy the pipelines.** In the console, create a CodeConnections connection to GitHub and authorize it (it starts as `PENDING`). The pipeline stack exists only when `connectionArn` is set:
+
+   ```bash
+   npx cdk deploy microservices-pipeline \
      -c connectionArn=<connection-arn> -c githubOwner=<owner> -c githubRepo=<repo>
    ```
 
-6. **Run migrations** as one-off ECS tasks (`node dist/migrate.js`) before the first request, or run them through the compose profile against the Aurora endpoint.
-7. **Smoke test** through the ALB DNS name: `curl http://<alb-dns>/api/auth/me` should return `401`, and `curl http://<alb-dns>/internal/validate` should return `404` because internal routes are not routed by the ALB.
-
 ## CI/CD and blue/green deployments
 
-- **Trigger:** a commit to `main` that changes a service's own files, the shared `common` package, the Dockerfile or the buildspec.
+- **Trigger:** a commit to `master` that changes a service's own files, the shared `common` package, the Dockerfile or the buildspec.
 - **Gates before a deploy:** lint, unit tests, `docker build`, Trivy scan. Any failure stops the pipeline before CodeDeploy runs.
 - **Traffic shift:** `CANARY_10PERCENT_5MINUTES`. Green is validated on the test listener, then 10% of production traffic moves to it for five minutes before the rest shifts. Blue stays for five minutes after the shift so a manual rollback is fast.
 - **Automatic rollback:** on failed deployment, CodeDeploy restores blue.
@@ -191,25 +237,20 @@ To exercise a rollback: push a change where `/health/ready` returns 503 (for exa
 
 ## Security
 
-| Concern             | How it is handled                                                                                                                                                                         |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Credentials in code | None. Secrets are read at task start via the ECS `secrets` block, and the template contains only references. A test asserts that no secret-named variable appears in plain `environment`. |
-| Least privilege     | Per-service DB roles. The task role is limited to X-Ray write permissions. The execution role reads only the secrets each task needs.                                                     |
-| Network             | Tasks and data sit in private or isolated subnets. Only the ALB has a public security group. Each store accepts connections only from the services that use it (see `services-stack.ts`). |
-| Encryption          | Aurora storage is encrypted. Redis uses TLS in transit and encryption at rest with an AUTH token. Images are scanned on push and before deploy.                                           |
-| Session handling    | Redis-backed sessions with `httpOnly`, `secure` (production) and `sameSite=lax` cookies. The session ID rotates on login. Login errors do not reveal whether an email exists.             |
-| Input handling      | Request bodies are validated with `zod`, bodies are capped at 16 KB, `helmet` sets security headers, and errors never include stack traces.                                               |
+| Concern             | How it is handled                                                                                                                                                                              |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Credentials in code | None. Secrets are read at task start via the ECS `secrets` block, and the template contains only references. A test asserts that no secret-named variable appears in plain `environment`.      |
+| Least privilege     | Per-service DB roles. The task role is limited to X-Ray write permissions. The execution role reads only the secrets each task needs.                                                          |
+| Network             | Tasks and data sit in private or isolated subnets. Only the ALB has a public security group. Each store accepts connections only from the services that use it (see `services-stack.ts`).      |
+| Encryption          | Aurora storage is encrypted. Redis uses TLS in transit and encryption at rest with an AUTH token. Images are scanned on push and before deploy.                                                |
+| Session handling    | Redis-backed sessions with `httpOnly` and `sameSite=lax` cookies, `secure` whenever the ALB serves HTTPS. The session ID rotates on login. Login errors do not reveal whether an email exists. |
+| Input handling      | Request bodies are validated with `zod`, bodies are capped at 16 KB, `helmet` sets security headers, and errors never include stack traces.                                                    |
 
 ## Observability
 
 Each task runs an ADOT collector sidecar. The app sends OTLP spans to `localhost:4318`, and the collector forwards them to X-Ray. The X-Ray service map shows the auth ↔ orders ↔ notifications call graph, with Postgres and Redis as downstream nodes.
 
 Logs are JSON (`pino`), one line per request, with a request ID propagated in `X-Request-Id`. They go to CloudWatch Logs with one-month retention.
-
-![X-Ray service map](docs/screenshots/xray-service-map.png)
-![CodeDeploy blue/green](docs/screenshots/codedeploy-bluegreen.png)
-
-<!-- Screenshots are added after a real deployment; see "Status and limitations". -->
 
 ## Learning outcomes mapping
 
@@ -229,8 +270,11 @@ Logs are JSON (`pino`), one line per request, with a request ID propagated in `X
 The main costs are hourly: one NAT gateway, the ALB, Aurora (minimum 0.5 ACU), two Redis nodes, and Fargate tasks (two per service at baseline, up to six per service under autoscaling). Remove everything when you finish:
 
 ```bash
-cd infra && npx cdk destroy --all
+cd infra && npx cdk destroy --all \
+  -c connectionArn=<connection-arn> -c githubOwner=<owner> -c githubRepo=<repo>
 ```
+
+Pass the same context as the deploy. Without `connectionArn`, CDK does not see the pipeline stack and leaves it behind.
 
 Destroy the stacks first, then delete the Secrets Manager secrets (`microservices/*`) and any ECR images that were not emptied automatically.
 
@@ -247,10 +291,7 @@ Not yet done:
 
 - **Live deployment.** Commands in the deploy section are written but have not been run end to end. The first real deploy should be followed by the blue/green and rollback checks above.
 - **cdk-nag.** The plan included `cdk-nag` (AwsSolutions). It is not wired up yet, so the suppressions with written justifications still need to be added.
-- **ADOT image tag.** `ADOT_IMAGE` in `infra/lib/config.ts` is pinned to `v0.43.0`. Confirm the tag exists in `public.ecr.aws/aws-observability/aws-otel-collector` before deploying.
-- **Database roles.** `bootstrap-db.sh` creates the roles but not the schemas' migrations; run the migration tasks after it.
-- **Deployment screenshots.** The screenshot files are referenced but not committed; capture them after a real deployment.
-- **Commits.** The working tree has not been committed.
+- **Deployment screenshots.** None yet; capture the pipeline, blue/green shift, rollback and X-Ray service map after a real deployment.
 
 ## License
 
