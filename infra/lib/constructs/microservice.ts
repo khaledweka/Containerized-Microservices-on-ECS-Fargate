@@ -187,7 +187,7 @@ export class MicroService extends Construct {
     this.greenTargetGroup = new elbv2.ApplicationTargetGroup(this, 'GreenTg', targetGroupProps);
     this.service.attachToApplicationTargetGroup(this.blueTargetGroup);
 
-    const pathCondition = elbv2.ListenerCondition.pathPatterns([definition.pathPattern]);
+    const pathCondition = elbv2.ListenerCondition.pathPatterns(definition.pathPatterns);
     new elbv2.ApplicationListenerRule(this, 'ProdRule', {
       listener: props.alb.prodListener,
       priority: definition.priority,

@@ -14,6 +14,8 @@ phases:
       - echo "Quality gates for ${SERVICE_NAME}"
       - npm ci
       - npm run lint
+      # Services import the compiled @app/common, so build it before testing them.
+      - npm run build -w services/common
       - npm test -w services/common
       - npm test -w services/${SERVICE_NAME}
       - aws ecr get-login-password --region "$AWS_DEFAULT_REGION" | docker login --username AWS --password-stdin "${ECR_REPO_URI%%/*}"

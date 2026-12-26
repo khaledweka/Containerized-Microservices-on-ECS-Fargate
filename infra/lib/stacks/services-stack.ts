@@ -1,4 +1,4 @@
-import { RemovalPolicy, Stack, type StackProps } from 'aws-cdk-lib';
+import { CfnOutput, RemovalPolicy, Stack, type StackProps } from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as ecs from 'aws-cdk-lib/aws-ecs';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
@@ -6,6 +6,7 @@ import type { Construct } from 'constructs';
 import { MicroService } from '../constructs/microservice';
 import {
   CONTAINER_PORT,
+  DATABASE_SERVICES,
   POSTGRES_PORT,
   PROJECT,
   REDIS_PORT,
@@ -91,7 +92,7 @@ export class ServicesStack extends Stack {
 
     const auth = build(
       'auth',
-      { ...redisEnv },
+      { ...redisEnv, COOKIE_SECURE: String(platform.httpsEnabled) },
       {
         ...redisSecrets,
         SESSION_SECRET: ecs.Secret.fromSecretsManager(sessionSecret),
@@ -101,6 +102,13 @@ export class ServicesStack extends Stack {
     const notifications = build('notifications', { ...redisEnv }, { ...redisSecrets });
 
     this.services = { auth, orders, notifications };
+
+    // Read by scripts/migrate.sh to run migrations with the service's own network identity.
+    for (const name of DATABASE_SERVICES) {
+      new CfnOutput(this, `${name}SecurityGroupId`, {
+        value: this.services[name].securityGroup.securityGroupId,
+      });
+    }
 
     // Ingress: each store only accepts its own clients; each service only accepts its callers.
     // Rules are declared here, not on the data stack's groups, so the data stack never depends on this one.

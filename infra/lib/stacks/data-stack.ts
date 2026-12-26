@@ -21,6 +21,8 @@ export class DataStack extends Stack {
   public readonly redisEndpoint: string;
   /** Per-service DB users with least privilege. Created by scripts/bootstrap-db.sql. */
   public readonly serviceDbSecrets: Partial<Record<ServiceName, secretsmanager.ISecret>>;
+  /** Aurora master credentials. Only the one-off bootstrap task may read them. */
+  public readonly adminSecret: secretsmanager.ISecret;
   public readonly redisAuthSecret: secretsmanager.ISecret;
 
   constructor(scope: Construct, id: string, props: DataStackProps) {
@@ -55,6 +57,7 @@ export class DataStack extends Stack {
       backup: { retention: Duration.days(7) },
       removalPolicy: RemovalPolicy.DESTROY,
     });
+    this.adminSecret = aurora.secret!;
     this.databaseEndpoint = aurora.clusterEndpoint.hostname;
 
     this.serviceDbSecrets = Object.fromEntries(

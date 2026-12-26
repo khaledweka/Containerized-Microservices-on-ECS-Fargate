@@ -6,7 +6,8 @@ export const PROJECT = 'microservices';
 export const NAMESPACE_NAME = 'svc.local';
 export const CONTAINER_NAME = 'app';
 export const CONTAINER_PORT = 3000;
-export const PROD_LISTENER_PORT = 80;
+export const HTTP_PORT = 80;
+export const HTTPS_PORT = 443;
 export const TEST_LISTENER_PORT = 8080;
 export const HEALTH_CHECK_PATH = '/health/ready';
 export const REDIS_PORT = 6379;
@@ -16,23 +17,33 @@ export const BOOTSTRAP_IMAGE_TAG = 'bootstrap';
 /** Pinned collector image. ADOT forwards OTLP spans from the app to AWS X-Ray. */
 export const ADOT_IMAGE = 'public.ecr.aws/aws-observability/aws-otel-collector:v0.43.0';
 
+/** psql client used once to create database roles; major version matches Aurora. */
+export const PSQL_IMAGE = 'public.ecr.aws/docker/library/postgres:16-alpine';
+
 export type ServiceName = 'auth' | 'orders' | 'notifications';
 
 export interface ServiceDefinition {
   name: ServiceName;
-  pathPattern: string;
+  /** Include the bare path: an ALB pattern of `/x/*` does not match `/x`. */
+  pathPatterns: string[];
   priority: number;
   cpu: number;
   memoryMiB: number;
 }
 
-/** ALB routes only public paths. notifications is reached internally via Cloud Map. */
+/** ALB routes only public paths. `/internal/*` is reachable only through Cloud Map. */
 export const SERVICES: readonly ServiceDefinition[] = [
-  { name: 'auth', pathPattern: '/api/auth/*', priority: 10, cpu: 256, memoryMiB: 512 },
-  { name: 'orders', pathPattern: '/api/orders/*', priority: 20, cpu: 256, memoryMiB: 512 },
+  { name: 'auth', pathPatterns: ['/api/auth/*'], priority: 10, cpu: 256, memoryMiB: 512 },
+  {
+    name: 'orders',
+    pathPatterns: ['/api/orders', '/api/orders/*'],
+    priority: 20,
+    cpu: 256,
+    memoryMiB: 512,
+  },
   {
     name: 'notifications',
-    pathPattern: '/api/notifications/*',
+    pathPatterns: ['/api/notifications', '/api/notifications/*'],
     priority: 30,
     cpu: 256,
     memoryMiB: 512,
