@@ -280,12 +280,12 @@ Destroy the stacks first, then delete the Secrets Manager secrets (`microservice
 
 ## Status and limitations
 
-This repository is a complete implementation, but it is not yet verified against a live AWS account. What has been verified locally:
+This repository is a complete implementation, but it is not yet verified against a live AWS account. GitHub Actions verifies the following on every push:
 
 - TypeScript builds and type-checks for all packages, and ESLint and Prettier pass.
 - Unit tests pass for config validation, retries (including no retry on POST), auth logic, order logic and the notification feed.
-- All three Docker images build from `services/Dockerfile`. `docker compose` runs them against Postgres and Redis: register, login, create an order, read the notification feed, reject bad input, and keep a session across an auth container restart.
-- `cdk synth` succeeds, and CDK assertion tests confirm ECR scanning and immutability, secrets injected via the `secrets` block, Redis encryption, Aurora encryption, and a single public security group.
+- All three Docker images build from `services/Dockerfile` and pass a Trivy scan with no fixable HIGH or CRITICAL CVEs. `docker compose` runs them against Postgres and Redis: register, create an order, read the notification feed, reject bad input, and keep a session across an auth container restart.
+- `cdk synth` succeeds for every stack except the pipeline, which needs a GitHub connection ARN and was synthesized locally with placeholder values. CDK assertion tests confirm ECR scanning and immutability, secrets injected via the `secrets` block, Redis encryption, Aurora encryption, and a single public security group.
 
 Not yet done:
 
